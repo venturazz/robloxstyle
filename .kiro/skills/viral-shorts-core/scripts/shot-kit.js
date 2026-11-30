@@ -35,6 +35,8 @@ export const ease = {
   linear: (k) => k,
   inQuad: (k) => k * k,
   outQuad: (k) => 1 - (1 - k) * (1 - k),
+  // Symmetric smootherstep: the default for camera glides (no linear drift, no pop at either end).
+  smoother: (k) => k * k * k * (k * (k * 6 - 15) + 10),
   inOutCubic: (k) => (k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2),
   outCubic: (k) => 1 - Math.pow(1 - k, 3),
   outBack: (k) => { const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(k - 1, 3) + c1 * Math.pow(k - 1, 2); },
@@ -83,6 +85,19 @@ export function activeBeat(beats, t, duration) {
   return { beat, index, local, length: end - beat.t, progress: clamp(local / (end - beat.t)) };
 }
 
+// Acting envelope for a pose change whose hit lands exactly on a word at dt = 0 (dt = t - tHit, seconds).
+// Returns the blend weight toward the NEW pose: hold, anticipation (moves away), fast attack, overshoot on the
+// word, settle. Defaults at 30 fps: anticipation from -7 to -3 frames reversing 15%, attack from -3 to 0 frames
+// reaching 112% on the word, settled by +5 frames. The motion starts 7 frames (0.23 s) before tHit.
+export function hitEnvelope(dt, { fps = 30, antic = 4, attack = 3, settle = 5, back = 0.15, over = 0.12 } = {}) {
+  const f = dt * fps;
+  if (f <= -(antic + attack)) return 0;
+  if (f <= -attack) return -back * ease.outQuad((f + antic + attack) / antic);
+  if (f <= 0) return lerp(-back, 1 + over, ease.inOutCubic((f + attack) / attack));
+  if (f <= settle) return lerp(1 + over, 1, ease.inOutCubic(f / settle));
+  return 1;
+}
+
 // Pulse 0 -> 1 -> 0 starting at t0, for pops and impacts.
 export function pulse(t, t0, dur = 0.15) {
   if (t < t0 || t > t0 + dur) return 0;
@@ -117,14 +132,37 @@ export function shakeOffset(t, intensity = 0.1, seed = 1) {
   ];
 }
 
+// Impact kick: offset flips sign every frame and decays over ~7 frames (reads as a hit, unlike a smooth sine wobble).
+export function kickOffset(t, kicks = [], intensity = 0.12, fps = 30) {
+  let x = 0, y = 0;
+  for (const k0 of kicks) {
+    const f = Math.floor((t - k0) * fps);
+    if (f < 0 || f > 7) continue;
+    const amp = intensity * Math.pow(1 - f / 8, 2) * (f % 2 ? -1 : 1);
+    x += amp; y += amp * 0.6;
+  }
+  return [x, y];
+}
+
+// Camera distance that fits a subject of height h (world units) in a vertical 9:16 frame at vertical fov (degrees).
+// Use fill < 1 for headroom, e.g. fill 0.8 for a medium close-up of the upper body.
+export function framingDistance(h, fov = 40, fill = 0.8) {
+  return h / fill / (2 * Math.tan(THREE.MathUtils.degToRad(fov) / 2));
+}
+
 // shot types:
 //   { type: 'static', pos, look, fov }
 //   { type: 'push', from, to, look, fov, ease }                 moves from -> to over the beat
 //   { type: 'orbit', center, radius, height, startAngle, speed } speed in rad/s
 //   { type: 'follow', target: 'actorName', offset, lookOffset }
-//   Any shot may add shake: { intensity, seed } and zoom: [fovStart, fovEnd]
+//   Any shot may add:
+//     shake: { intensity, seed }   continuous rumble (earthquakes, engines)
+//     kicks: [localSeconds...], kick: 0.12   impact kicks on hits
+//     creep: 0.07                  push toward the look point, fraction of distance per second
+//                                  (default 0.07 on static and follow shots so no hold is ever frozen; 0 disables)
+//     roll: degrees                dutch angle; zoom: [fovStart, fovEnd]; ease: name (default 'smoother')
 export function applyShot(camera, shot, localT, progress, actors = {}) {
-  const e = ease[shot.ease || 'inOutCubic'];
+  const e = ease[shot.ease || 'smoother'];
   switch (shot.type) {
     case 'push': {
       const k = e(progress);
@@ -152,12 +190,19 @@ export function applyShot(camera, shot, localT, progress, actors = {}) {
       _v.set(...(shot.pos || [0, 4, 10]));
       _look.set(...(shot.look || [0, 2.5, 0]));
   }
+  const creep = shot.creep ?? ((shot.type === 'static' || shot.type === 'follow' || !shot.type) ? 0.07 : 0);
+  if (creep) _v.lerp(_look, Math.min(0.5, creep * localT));
   if (shot.shake) {
     const [sx, sy] = shakeOffset(localT, shot.shake.intensity ?? 0.08, shot.shake.seed ?? 1);
     _v.x += sx; _v.y += sy;
   }
+  if (shot.kicks) {
+    const [kx, ky] = kickOffset(localT, shot.kicks, shot.kick ?? 0.12);
+    _v.x += kx; _v.y += ky; _look.x += kx * 0.5; _look.y += ky * 0.5;
+  }
   camera.position.copy(_v);
   camera.lookAt(_look);
+  if (shot.roll) camera.rotateZ(THREE.MathUtils.degToRad(shot.roll));
   const fov = shot.zoom ? lerp(shot.zoom[0], shot.zoom[1], e(progress)) : (shot.fov ?? 50);
   if (camera.fov !== fov) { camera.fov = fov; camera.updateProjectionMatrix(); }
 }

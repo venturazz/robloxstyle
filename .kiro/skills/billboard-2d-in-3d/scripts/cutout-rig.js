@@ -16,6 +16,8 @@
 //   rig.pose(CYCLES.walk(t));  rig.setFrame('mouth', talkFrame(words, t));
 import * as THREE from 'three';
 import { billboardY } from './sprite-actor.js';
+import { hitEnvelope } from './shot-kit.js';
+import { NOINK } from './post-kit.js';
 
 const loader = new THREE.TextureLoader();
 
@@ -46,6 +48,7 @@ export async function createCutoutRig({ parts, pxToWorld = 0.01, lit = true, bil
     const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w * pxToWorld, h * pxToWorld), mat);
     mesh.position.set((0.5 - p.pivot[0]) * w * pxToWorld, (0.5 - p.pivot[1]) * h * pxToWorld, 0);
     mesh.castShadow = castShadow;
+    mesh.layers.set(NOINK);
     if (castShadow) mesh.customDepthMaterial = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map: mat.map, alphaTest: 0.5 });
     const joint = new THREE.Group();
     joint.name = p.name;
@@ -92,7 +95,7 @@ export async function createCutoutRig({ parts, pxToWorld = 0.01, lit = true, bil
         if (m.customDepthMaterial) { m.customDepthMaterial.map = tex; m.customDepthMaterial.needsUpdate = true; }
       }
     },
-    update(camera) { if (billboard) billboardY(root, camera); },
+    update(camera) { camera.layers.enable(NOINK); if (billboard) billboardY(root, camera); },
   };
 }
 
@@ -115,6 +118,28 @@ export const CYCLES = {
   wave: (t) => ({ ...CYCLES.idle(t), armR: -2.5 + Math.sin(t * 10) * 0.35 }),
   shocked: (t) => ({ armL: 2.2, armR: -2.2, head: 0, _root: { sy: 1.06 + Math.sin(t * 40) * 0.01, sx: 0.95 } }),
 };
+
+// Pose-to-pose change landing on a word at tHit: hold, 4-frame anticipation, overshoot, settle.
+// Interpolates two pose objects (numbers or { rot, dx, dy, sx, sy } per part, plus _root).
+export function hitBlend(a, b, t, tHit, envelope = {}) {
+  const k = hitEnvelope(t - tHit, envelope);
+  const val = (v) => (typeof v === 'number' ? { rot: v } : v || {});
+  const out = {};
+  for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    const va = val(a[key]), vb = val(b[key]), o = {};
+    for (const f of new Set([...Object.keys(va), ...Object.keys(vb)])) {
+      const def = f === 'sx' || f === 'sy' ? 1 : 0;
+      const x = typeof va[f] === 'number' ? va[f] : def, y = typeof vb[f] === 'number' ? vb[f] : def;
+      o[f] = typeof (vb[f] ?? va[f]) === 'boolean' ? (k >= 0.5 ? vb[f] : va[f]) : x + (y - x) * k;
+    }
+    out[key] = o;
+  }
+  return out;
+}
+
+// Acting rules for cutouts (measured in community studies, see references/sources.md): 2-3 pose keys per second,
+// leans up to ~28 degrees, a head nod on each word onset (talkFrame + CYCLES.talk), listeners mirror the speaker
+// 2-3 frames later, nobody ever frozen, and very little squash and stretch.
 
 // Mouth frame from words.json: open on active words, alternating fast for a cheap lip-flap.
 export function talkFrame(words, t) {

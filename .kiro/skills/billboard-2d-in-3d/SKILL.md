@@ -1,6 +1,6 @@
 ---
 name: billboard-2d-in-3d
-description: Put 2D characters inside 3D three.js environments for vertical shorts (Paper Mario, HD-2D, Doom-style sprites, "my drawing came to life"). Covers billboard sprites, 4/8-direction sprite sheets, paper-cutout rigs with lip-flap, baking 3D animations (Mixamo, Quaternius, Kenney) into sprite sheets, Claude-drawn SVG parts, and movement in 3D space. Use with viral-shorts-core for script, voice, captions, render, and mix.
+description: Put 2D characters inside 3D three.js environments for vertical shorts (Paper Mario, HD-2D, Doom-style sprites, "my drawing came to life"). Covers billboard sprites, 4/8-direction sprite sheets, paper-cutout rigs with lip-flap, baking 3D animations (Mixamo, Quaternius, Kenney) into sprite sheets, Claude-drawn SVG parts, movement in 3D space, measured 2D acting rules, ink outlines and lens blur. Use with viral-shorts-core for script, voice, captions, render, mix, QA and review.
 ---
 
 # 2D Characters in 3D Environments
@@ -16,6 +16,9 @@ Kit files to copy into the project's `kit/` (next to the core scripts):
 | `sprite-actor.js` | `loadSheet`, `SpriteActor` (frame animation, cylindrical billboard, 1/4/8 directions, auto flip, paper-turn, squash and stretch, blob or real shadows, outline) |
 | `cutout-rig.js` | `createCutoutRig` (body-part images with pivots), `CYCLES` (idle, walk, run, jump, talk, wave, shocked), `talkFrame` lip-flap from `words.json` |
 | `bake-spritesheet.js` | Renders an animated GLB into a sprite sheet from N directions, with optional pixel-art downscale, outline, and toon shading |
+| `post-kit.js` (core) | World ink outlines that skip sprites (`NOINK` layer), lens blur by shot size, bloom, `selfTest()` |
+
+`cutout-rig.js` also exports `hitBlend(poseA, poseB, t, tHit)` for acted pose changes (anticipation, overshoot, settle).
 
 ## Pick a technique
 
@@ -60,10 +63,45 @@ Movement in 3D: move `root` along a path, and set `facing = Math.atan2(dx, dz)` 
 
 Cutout rig per frame: `rig.pose(CYCLES.walk(localT))`, `rig.setFrame('mouth', talkFrame(words, t))`, `rig.update(camera)`. To flip the rig toward travel direction, pass `_root: { flip: true }` in the pose.
 
+## Acting for 2D characters
+
+Measured on successful 2D-in-3D story channels (see `viral-shorts-core/references/sources.md`):
+- 7 to 11 distinct poses per short and 2 to 3 pose keys per second. Change pose on words with `hitBlend` (4-frame anticipation of about 25%, fast attack, about 28% overshoot for big gestures: pass `{ back: 0.25, over: 0.28 }`).
+- Leans up to about 28 degrees for emphasis.
+- The speaker nods on each word onset and swaps expressions every 0.3 to 0.5 s while talking. Listeners mirror the speaker 2 to 3 frames later at half strength.
+- Nobody is ever frozen: breathing of about 0.8% scale and a head re-tilt every 2 to 3 s (`CYCLES.idle` does this).
+- Blinks: 4 frames (half, shut, shut, half) every 0.5 to 2.3 s; use a blink to hide an expression swap.
+- Falls: about 85 degrees of accelerating rotation over 12 frames, a dust puff for 15 frames or more, the hat flying off for 25 frames.
+- Hits: 3 to 4 frame wind-up, 6 to 7 frame hold, a 1-frame strike on the word, a camera `kicks` hit on the same frame.
+- Squash and stretch is subtle on these characters (the sprite default is now 0.015). Big squash reads as a different, more cartoony style.
+- Walk bob 3 to 7% of height, lean 1 to 7 degrees, feet planted (no sliding: match the path speed to the walk cycle).
+
+## Ink outlines and lens blur
+
+Use `post-kit.js` from the core skill:
+
+```js
+import { createPost } from '../../kit/post-kit.js';
+const post = createPost(renderer, scene, camera, { ink: true, dof: true, bloom: true });
+// in renderFrame(t): post.setFocus(heroHeadWorldPos, 'cu'); post.render();
+// after loading: post.selfTest();   // logs "[FX] ... active" or a warning
+```
+
+- Post order: ink, lens blur, bloom (threshold 1.0, strength 0.5, radius 0.6), tone map. No film grain (it bloats file size).
+- World ink: line width shrinks with distance (about 5 px near, 3 px far at 1080x1920) and fades out far away. Sprites and cutouts sit on the `NOINK` layer so their quads never get rectangle outlines.
+- Character outlines: prefer outlines drawn into the art (SVG stroke) or a dark plum or brown tint rather than pure black. A scaled copy behind the sprite (`outlineColor`) can frame hats oddly; check close-ups.
+- Lens blur per shot size (`DOF_PX`): hook close-up 16 px, close-up 14, medium close-up 12, medium 10, wides 0. Focus on the eyes. Blur is on for about a third of screen time, not every shot.
+- If `selfTest()` warns, the GL backend dropped the effects. Check the `WebGL renderer` line that `render.mjs` prints.
+
+## Staging checks
+
+`stage-check.js` works with any actor that exposes `{ root, height, dims: { torso: [width] }, lastClip }`. Wrap sprites and rigs in that shape when you build the cast, wire `window.__stageCheck` like the template does, and run `render.mjs --check`.
+
 ## Look recipes
 
 - **Paper Mario:** cutout or side-view sprite, `lit: true`, real cast shadows, a paper-turn (`turnAt`) on every direction change, a low-poly diorama, a slightly high camera.
-- **HD-2D:** pixel sprites baked with `pixelScale: 4`, a 3D world with warm key light, `EffectComposer` with `BokehPass` (depth of field) and `UnrealBloomPass`, and a tilted camera for a miniature feel.
+- **HD-2D:** pixel sprites baked with `pixelScale: 4`, a 3D world with warm key light, `post-kit.js` with lens blur and bloom (ink off), and a tilted camera for a miniature feel.
+- **Painted cartoon town:** flat bean-shaped cutout characters with ink outlines, a saturated low-poly town with world ink on, lens blur on close-ups, gliding cameras (smootherstep, 0.6 to 1.3 s), synthesized march music. This is the look of the most-starred community skill (mromidev/claude-animated-shorts); see its repo for a full Remotion implementation.
 - **"My drawing came to life":** open on a flat sheet of paper (a textured plane) with the drawing, push the camera in, then the sprite peels up (rotate from flat to upright over 0.5 s) and walks into a 3D room.
 - **Doom-style:** 8-direction sprites, `billboard: 'cylindrical'`, a first-person camera, and `MeshBasicMaterial` (`lit: false`) for flat, bright sprites.
 

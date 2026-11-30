@@ -6,10 +6,12 @@
 //   scene.add(hero.root);
 //   hero.setExpression('shocked');
 //   hero.pose('run', t);                    // or hero.poseBlend('walk', 'run', 0.5, t)
+//   hero.act({ from: 'idle', to: 'point', t, tHit: 3.2 });   // anticipation + overshoot landing on a word at 3.2 s
+//   hero.updateFace(t);                      // blinks (4 frames, every 1.8-4 s) on top of the current expression
 //   hero.moveAlong([[0,0],[5,0],[5,5]], t, { speed: 4 });
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
-import { rng } from './shot-kit.js';
+import { rng, hitEnvelope } from './shot-kit.js';
 
 export const PALETTE = {
   skin: ['#F5D7B8', '#EAC086', '#C68642', '#8D5524', '#5C3A21', '#FFDBAC', '#F1C27D', '#F8E26C' /* classic yellow */],
@@ -155,14 +157,15 @@ function drawLeg(cfg, pixel) {
   };
 }
 
-function drawFace(cfg, expression, pixel) {
+function drawFace(cfg, expression, pixel, blink = false) {
   return (g, w, h) => {
     g.fillStyle = cfg.skin; g.fillRect(0, 0, w, h);
-    if (pixel) { drawPixelFace(g, w, h, cfg, expression); voxelNoise(g, w, h, cfg.seed + ':face'); return; }
+    if (pixel) { drawPixelFace(g, w, h, cfg, expression, blink); voxelNoise(g, w, h, cfg.seed + ':face'); return; }
     const ink = '#1A1A1A';
     g.fillStyle = ink; g.strokeStyle = ink; g.lineCap = 'round'; g.lineWidth = w * 0.045;
     const ey = h * 0.42, ex = w * 0.17;
     const eye = (x, kind) => {
+      if (blink && kind !== 'x') kind = 'closed';
       if (kind === 'closed') { g.beginPath(); g.arc(x, ey + h * 0.02, w * 0.06, Math.PI * 1.1, Math.PI * 1.9); g.stroke(); return; }
       if (kind === 'x') { const s = w * 0.05; g.beginPath(); g.moveTo(x - s, ey - s); g.lineTo(x + s, ey + s); g.moveTo(x + s, ey - s); g.lineTo(x - s, ey + s); g.stroke(); return; }
       if (kind === 'wide') { g.fillStyle = '#fff'; g.beginPath(); g.arc(x, ey, w * 0.085, 0, 7); g.fill(); g.stroke(); g.fillStyle = ink; g.beginPath(); g.arc(x, ey, w * 0.035, 0, 7); g.fill(); return; }
@@ -219,7 +222,7 @@ function drawFace(cfg, expression, pixel) {
 }
 
 // 8x8 grid face for the voxel style.
-function drawPixelFace(g, w, h, cfg, expression) {
+function drawPixelFace(g, w, h, cfg, expression, blink = false) {
   const p = w / 8;
   const px = (x, y, c) => { g.fillStyle = c; g.fillRect(x * p, y * p, p, p); };
   const eyeWhite = '#FFFFFF', iris = expression === 'evil' ? '#D50000' : '#3B5BA9';
@@ -228,6 +231,7 @@ function drawPixelFace(g, w, h, cfg, expression) {
   if (expression === 'dead') { px(1, 4, '#000'); px(2, 3, '#000'); px(5, 3, '#000'); px(6, 4, '#000'); }
   else if (expression === 'cry') { px(1, 4, '#000'); px(2, 4, '#000'); px(5, 4, '#000'); px(6, 4, '#000'); px(1, 5, '#4FC3F7'); px(6, 5, '#4FC3F7'); }
   else if (expression === 'cool') { for (let x = 1; x < 7; x++) px(x, 4, '#111'); px(1, 3, '#111'); px(2, 3, '#111'); px(5, 3, '#111'); px(6, 3, '#111'); }
+  else if (blink) { px(1, 4, '#3a2a20'); px(2, 4, '#3a2a20'); px(5, 4, '#3a2a20'); px(6, 4, '#3a2a20'); }
   else { px(1, 4, eyeWhite); px(2, 4, iris); px(5, 4, iris); px(6, 4, eyeWhite); }
   if (expression === 'angry' || expression === 'evil') { px(2, 3, '#000'); px(5, 3, '#000'); }
   if (expression === 'sad') { px(1, 3, '#000'); px(6, 3, '#000'); px(2, 5, '#4FC3F7'); }
@@ -326,6 +330,35 @@ export const POSES = {
   lie(t, s, d) { const p = Z(); p.rig.rx = -Math.PI / 2; p.rig.y = d.torso[2] / 2; p.armL.rz = 0.25; p.armR.rz = -0.25; return p; },
 };
 
+// Life layer: nobody is ever frozen. Breathing (~4 s), slow head drift and re-tilts, tiny arm drift.
+function addLife(p, t, seed) {
+  const o = (typeof seed === 'number' ? seed : [...String(seed)].reduce((n, c) => n + c.charCodeAt(0), 0)) % 97;
+  p.body.y += Math.sin((t + o) * (Math.PI * 2 / 4)) * 0.015;
+  p.body.rx += Math.sin((t + o) * (Math.PI * 2 / 4)) * 0.012;
+  p.neck.rz += Math.sin((t + o) * 0.9) * 0.035;
+  p.neck.ry += Math.sin((t + o * 1.7) * 0.6) * 0.05;
+  p.armL.rz += Math.sin((t + o) * 1.3) * 0.02;
+  p.armR.rz -= Math.sin((t + o * 1.3) * 1.1) * 0.02;
+  return p;
+}
+
+// Additive offsets, e.g. { neck: { rx: 0.1 } } for a nod.
+function addPose(p, extra) {
+  if (!extra) return p;
+  for (const [j, v] of Object.entries(extra)) for (const [c, x] of Object.entries(v)) p[j][c] = (p[j][c] ?? 0) + x;
+  return p;
+}
+
+// Head nod on each word onset while a character speaks (words: [{ s, e }]).
+export function talkNod(t, words = []) {
+  let rx = 0;
+  for (const w of words) {
+    const dt = t - w.s;
+    if (dt >= 0 && dt < 0.25) rx += Math.sin((dt / 0.25) * Math.PI) * 0.07;
+  }
+  return { neck: { rx } };
+}
+
 function lerpPose(a, b, k) {
   const out = Z();
   for (const j of Object.keys(out)) for (const c of Object.keys(out[j])) out[j][c] = (a[j][c] ?? 0) + ((b[j][c] ?? 0) - (a[j][c] ?? 0)) * k;
@@ -357,12 +390,15 @@ export function createBlockyCharacter(options = {}) {
   const faceTextures = {};
   const faceSize = pixel ? 8 : R;
   const faceMat = std({});
-  const setExpression = (name) => {
-    if (!faceTextures[name]) faceTextures[name] = canvasTexture(faceSize, faceSize, drawFace(cfg, name, pixel), pixel);
-    faceMat.map = faceTextures[name];
-    faceMat.needsUpdate = true;
-    api.expression = name;
+  const showFace = (name, blink) => {
+    const key = blink ? `${name}:blink` : name;
+    if (!faceTextures[key]) faceTextures[key] = canvasTexture(faceSize, faceSize, drawFace(cfg, name, pixel, blink), pixel);
+    if (faceMat.map !== faceTextures[key]) { faceMat.map = faceTextures[key]; faceMat.needsUpdate = true; }
   };
+  const setExpression = (name) => { api.expression = name; showFace(name, false); };
+  // Deterministic blink schedule: 4-frame blinks every 1.8-4 s.
+  const blinkTimes = (() => { const r = rng(`${cfg.seed}:blink`); const out = []; for (let t = r.range(0.5, 2); t < 900; t += r.range(1.8, 4)) out.push(t); return out; })();
+  const isBlinking = (t) => { for (const b of blinkTimes) { if (b > t) return false; if (t - b < 4 / 30) return true; } return false; };
 
   // Material order for BoxGeometry faces: +x, -x, +y, -y, +z (front), -z (back)
   const hairColorMat = std({ color: cfg.hair.color });
@@ -418,8 +454,31 @@ export function createBlockyCharacter(options = {}) {
     height: legH + torsoH + d.head[1],
     expression: 'neutral',
     setExpression,
-    pose(name, t, speed = 1) { applyPose((POSES[name] || POSES.idle)(t, speed, d)); },
-    poseBlend(a, b, k, t, speed = 1) { applyPose(lerpPose((POSES[a] || POSES.idle)(t, speed, d), (POSES[b] || POSES.idle)(t, speed, d), k)); },
+    // opts: { life: true, extra: additive pose offsets (e.g. talkNod(t, words)) }
+    pose(name, t, speed = 1, { life = true, extra } = {}) {
+      const p = (POSES[name] || POSES.idle)(t, speed, d);
+      applyPose(addPose(life ? addLife(p, t, cfg.seed) : p, extra));
+    },
+    poseBlend(a, b, k, t, speed = 1, { life = true, extra } = {}) {
+      const p = lerpPose((POSES[a] || POSES.idle)(t, speed, d), (POSES[b] || POSES.idle)(t, speed, d), k);
+      applyPose(addPose(life ? addLife(p, t, cfg.seed) : p, extra));
+    },
+    // Pose-to-pose change that lands on a word: hold, 4-frame anticipation, overshoot to 112%, settle.
+    // localFrom/localTo are the clip-local times for each clip (defaults to t).
+    act({ from = 'idle', to, t, tHit, localFrom = t, localTo = t, speed = 1, envelope = {}, life = true, extra } = {}) {
+      const k = hitEnvelope(t - tHit, envelope);
+      const a = (POSES[from] || POSES.idle)(localFrom, speed, d);
+      const b = (POSES[to] || POSES.idle)(localTo, speed, d);
+      const p = lerpPose(a, b, k);
+      applyPose(addPose(life ? addLife(p, t, cfg.seed) : p, extra));
+      return k;
+    },
+    // Show the current expression (or a new one) with blinks layered on top.
+    updateFace(t, expression = api.expression) {
+      api.expression = expression;
+      const noBlink = ['dead', 'cool', 'cry'].includes(expression);
+      showFace(expression, !noBlink && isBlinking(t));
+    },
     // Move along a polyline of [x, z] points at constant speed. Returns { done, distance }.
     moveAlong(points, t, { speed = 4, start = 0, y = 0 } = {}) {
       let dist = Math.max(0, (t - start) * speed);

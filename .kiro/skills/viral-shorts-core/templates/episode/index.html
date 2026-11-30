@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>episode</title>
-<link href="https://fonts.googleapis.com/css2?family=Luckiest+Guy&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Luckiest+Guy&family=Bangers&family=Montserrat:wght@900&family=Inter:wght@700&family=Pixelify+Sans:wght@700&display=swap" rel="stylesheet">
 <style>
   html, body { margin: 0; background: #000; overflow: hidden; }
   #stage { position: relative; width: 1080px; height: 1920px; overflow: hidden; transform-origin: 0 0; }
@@ -22,13 +22,23 @@
 // Swap the world import for your style kit:
 //   Roblox-style:    ../../kit/world-kit.js      (roblox-style-shorts)
 //   Minecraft-style: ../../kit/voxel-world.js    (minecraft-style-shorts, and set "style": "voxel")
+//
+// script.json features used here:
+//   beats[].shot or beats[].shots = [{ at: 0, ...shot }, { at: 1.1, ...shot }]   several cuts inside one line
+//   beats[].acts.<actor> = { clip, expr, at | path, speed, face, y, hidden, endClip }
+//   beats[].speaker = "<actor>"   head nods on that actor's words;  beats[].lead = "<actor>" for staging checks
+//   beats[].allow / shot.allow = ["SMALL", ...]   excuse staging codes (see kit/stage-check.js)
+//   counter = { label, keys: [{ beat, offset, value }] }     HUD that keeps the premise on screen
+//   toasts = [{ beat, offset, dur, text, color }]          game chat toasts ("[SYSTEM] ...")
+//   captions = { preset: "story" | "bold" | "bounce" | "clean" | "pixel", y: 0.68, safe: "universal" }
 import * as THREE from 'three';
 import { createVerticalRenderer, applyShot, activeBeat, startPreview } from '../../kit/shot-kit.js';
-import { createCast } from '../../kit/blocky-character.js';
-import { mountCaptions, mountTitles } from '../../kit/captions.js';
+import { createCast, talkNod } from '../../kit/blocky-character.js';
+import { mountCaptions, mountTitles, mountCounter, mountToasts } from '../../kit/captions.js';
+import { createStageCheck } from '../../kit/stage-check.js';
 import { buildWorld } from '../../kit/world-kit.js';
 
-const W = 1080, H = 1920;
+const W = 1080, H = 1920, F = 1 / 30;
 const stage = document.getElementById('stage');
 const params = new URLSearchParams(location.search);
 if (!params.has('render')) {
@@ -43,6 +53,7 @@ const beats = script.beats;
 const beatTime = (item) => (item.t ?? (beats[item.beat]?.t ?? 0) + (item.offset ?? 0));
 const duration = script.duration ?? beats[beats.length - 1].t + 3;
 const fps = script.fps ?? 30;
+const beatEnd = (i) => beats[i + 1]?.t ?? duration;
 
 const { renderer, camera } = createVerticalRenderer({ width: W, height: H, container: stage });
 const scene = new THREE.Scene();
@@ -54,52 +65,86 @@ for (const c of Object.values(cast)) { c.root.scale.setScalar(charScale); scene.
 const ground = (x, z) => world.groundY?.(x, z) ?? 0;
 const actorRoots = Object.fromEntries(Object.entries(cast).map(([k, v]) => [k, v.root]));
 
-const captions = words.length ? mountCaptions(words, { container: stage, y: 0.62 }) : () => {};
+const capOpts = script.captions || {};
+const captions = words.length ? mountCaptions(words, { container: stage, ...capOpts }) : () => {};
 const titles = mountTitles((script.titles || []).map((x) => ({ ...x, t: beatTime(x) })), { container: stage });
+const counter = script.counter
+  ? mountCounter({ ...script.counter, container: stage, keys: script.counter.keys.map((k) => (Array.isArray(k) ? k : [beatTime(k), k.value])) })
+  : () => {};
+const toasts = mountToasts((script.toasts || []).map((x) => ({ ...x, t: beatTime(x) })), { container: stage });
+
+const polyLen = (p) => p.slice(1).reduce((n, q, i) => n + Math.hypot(q[0] - p[i][0], q[1] - p[i][1]), 0);
 
 // Actor state carries over between beats: the latest beat that mentions an actor wins.
-// A "path" is walked from the start of its beat; later beats continue from the path's last point.
+// Clip and expression changes remember when they happened, so the change can be acted (anticipation, overshoot).
 function resolveActor(name, t) {
-  // y: undefined means "stand on the ground" (world.groundY, or 0 on flat worlds).
   const st = { clip: 'idle', expr: 'neutral', pos: [0, 0], y: undefined, face: null, hidden: false, endClip: 'idle' };
-  let path = null, pathStart = 0, speed = 4, since = 0;
+  let path = null, pathStart = 0, speed = 4;
+  let prevClip = 'idle', clipSince = -10, prevClipSince = -10, prevExpr = 'neutral', exprSince = -10, seen = false;
   for (const b of beats) {
     if (b.t > t) break;
     const a = b.acts?.[name];
     if (!a) continue;
     if (path) { st.pos = path[path.length - 1]; path = null; }
-    for (const k of ['clip', 'expr', 'y', 'face', 'hidden', 'endClip']) if (a[k] !== undefined) st[k] = a[k];
+    // The first mention sets the starting pose and face directly (no transition on frame 1).
+    const when = seen ? b.t : -10;
+    if (a.clip !== undefined && a.clip !== st.clip) { prevClip = seen ? st.clip : a.clip; prevClipSince = clipSince; st.clip = a.clip; clipSince = when; }
+    if (a.expr !== undefined && a.expr !== st.expr) { prevExpr = seen ? st.expr : a.expr; st.expr = a.expr; exprSince = when; }
+    seen = true;
+    for (const k of ['y', 'face', 'hidden', 'endClip']) if (a[k] !== undefined) st[k] = a[k];
     if (a.at) st.pos = a.at;
     if (a.path) { path = a.path; pathStart = b.t; speed = a.speed ?? 4; }
-    since = b.t;
   }
-  return { st, path, pathStart, speed, local: t - since };
+  return { st, path, pathStart, speed, prevClip, clipSince, prevClipSince, prevExpr, exprSince };
 }
 
+// Active shot, including sub-cuts inside a beat ("shots": [{ at, ... }]).
+function resolveShot(t) {
+  const { beat, index } = activeBeat(beats, t, duration);
+  let i = index;
+  while (i > 0 && !beats[i].shot && !beats[i].shots) i--;
+  const b = beats[i];
+  const list = b.shots || [{ at: 0, ...(b.shot || { type: 'static' }) }];
+  const bt = b.t, end = beatEnd(index);
+  let k = 0;
+  for (let j = 0; j < list.length; j++) if (t - bt >= (list[j].at ?? 0)) k = j;
+  const start = bt + (list[k].at ?? 0);
+  const stop = list[k + 1] ? bt + list[k + 1].at : end;
+  return { shot: list[k], local: t - start, progress: Math.min(1, (t - start) / Math.max(0.001, stop - start)), beat };
+}
+
+function wordsIn(t0, t1) { return words.filter((w) => w.s >= t0 && w.s < t1); }
+
 function renderFrame(t) {
-  const { beat, local, progress } = activeBeat(beats, t, duration);
-  let shot = beat.shot;
-  for (let i = beats.indexOf(beat); !shot && i >= 0; i--) shot = beats[i].shot;
+  const { shot, local, progress, beat } = resolveShot(t);
+  const bi = beats.indexOf(beat);
 
   for (const [name, c] of Object.entries(cast)) {
-    const { st, path, pathStart, speed, local: lt } = resolveActor(name, t);
+    const r = resolveActor(name, t);
+    const { st, path } = r;
     c.root.visible = !st.hidden;
-    let clip = st.clip;
+    c.groundOverride = st.y !== undefined;
+    // The motion starts at the beat (7 frames of anticipation and attack) and hits on the line's first words.
+    let from = r.prevClip, to = st.clip, tHit = r.clipSince + 7 * F, localFrom = t - r.prevClipSince, localTo = t - r.clipSince;
+    let envelope = {};
     if (path) {
-      const { done } = c.moveAlong(path, t, { speed, start: pathStart });
-      if (done && (clip === 'walk' || clip === 'run')) clip = st.endClip;
+      const { done } = c.moveAlong(path, t, { speed: r.speed, start: r.pathStart });
+      const tDone = r.pathStart + polyLen(path) / r.speed;
+      if (done && (to === 'walk' || to === 'run')) { from = to; to = st.endClip; tHit = tDone; localFrom = t - r.pathStart; localTo = t - tDone; envelope = { antic: 1, back: 0, over: 0.06 }; }
     } else {
       c.root.position.set(st.pos[0], 0, st.pos[1]);
     }
     c.root.position.y = st.y ?? ground(c.root.position.x, c.root.position.z);
-    if (!path && st.face === 'camera') c.faceTowards(camera.position.x, camera.position.z);
-    else if (!path && Array.isArray(st.face)) c.faceTowards(st.face[0], st.face[1]);
-    if (c.expression !== st.expr) c.setExpression(st.expr);
-    c.pose(clip, lt);
+    if (!path && Array.isArray(st.face)) c.faceTowards(st.face[0], st.face[1]);
+    // Expression swaps one frame before the hit; blinks are layered on top.
+    c.updateFace(t, t >= r.exprSince + 6 * F ? st.expr : r.prevExpr);
+    const extra = beat.speaker === name ? talkNod(t, wordsIn(beat.t, beatEnd(bi))) : undefined;
+    c.act({ from, to, t, tHit, localFrom, localTo, envelope, extra });
+    c.lastClip = to;
   }
 
-  applyShot(camera, shot || { type: 'static' }, local, progress, actorRoots);
-  // Faces that look at the camera need the camera placed first, so resolve them again cheaply.
+  applyShot(camera, shot, local, progress, actorRoots);
+  // Faces that look at the camera need the camera placed first.
   for (const [name, c] of Object.entries(cast)) {
     const { st, path } = resolveActor(name, t);
     if (!path && st.face === 'camera') c.faceTowards(camera.position.x, camera.position.z);
@@ -107,11 +152,26 @@ function renderFrame(t) {
   world.update?.(t, camera);
   captions(t);
   titles(t);
+  counter(t);
+  toasts(t);
   renderer.render(scene, camera);
 }
 
-window.__meta = { duration, fps };
+// Key times for render.mjs --stills auto: the middle of every shot.
+const keyTimes = beats.flatMap((b, i) => {
+  const list = b.shots || [{ at: 0 }];
+  return list.map((s, j) => {
+    const a = b.t + (s.at ?? 0), z = list[j + 1] ? b.t + list[j + 1].at : beatEnd(i);
+    return Math.round(((a + z) / 2) * fps) / fps;
+  });
+});
+
+window.__meta = { duration, fps, keyTimes };
 window.__renderFrame = renderFrame;
+window.__stageCheck = createStageCheck({
+  scene, camera, cast, beats, world,
+  activeLead: (t) => { const { shot, beat } = resolveShot(t); return { name: shot.lead ?? beat.lead ?? beat.speaker, allow: shot.allow }; },
+});
 renderFrame(0);
 window.__ready = true;
 startPreview(renderFrame, duration);
