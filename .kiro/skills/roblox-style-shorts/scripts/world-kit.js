@@ -170,6 +170,7 @@ function coins(opts, ctx, updaters) {
   const r = rng(seed);
   const geo = new THREE.CylinderGeometry(0.35, 0.35, 0.08, 20);
   const mesh = new THREE.InstancedMesh(geo, material('gold'), count);
+  mesh.frustumCulled = false; // coins start hidden far below; keep them from being culled later
   mesh.castShadow = true;
   const items = Array.from({ length: count }, (_, i) => {
     const a = r.range(0, Math.PI * 2), d = Math.sqrt(r()) * radius;

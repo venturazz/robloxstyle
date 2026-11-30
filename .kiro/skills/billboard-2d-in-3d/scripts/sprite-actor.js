@@ -11,6 +11,7 @@
 //   hero.update(t, camera, { clip: 'walk', localT: t - beatStart, facing: yaw });
 import * as THREE from 'three';
 import { clamp } from './shot-kit.js';
+import { NOINK } from './post-kit.js';
 
 export async function loadSheet(url, { cols, rows, pixel = true } = {}) {
   const texture = await new THREE.TextureLoader().loadAsync(url);
@@ -45,7 +46,7 @@ function blobShadow(radius) {
 export class SpriteActor {
   constructor({
     height = 3, clips = {}, directions = 1, spriteFaces = 'right', lit = true,
-    shadow = 'blob', billboard = 'cylindrical', squash = 0.04, outlineColor = null,
+    shadow = 'blob', billboard = 'cylindrical', squash = 0.015, outlineColor = null,
   } = {}) {
     this.clips = clips;
     this.directions = directions;
@@ -80,7 +81,9 @@ export class SpriteActor {
       }
     }
 
-    if (shadow === 'blob') this.root.add(blobShadow(this.width * 0.35));
+    if (shadow === 'blob') { const blob = blobShadow(this.width * 0.35); blob.layers.set(NOINK); this.root.add(blob); }
+    // Sprites never get world ink lines (see post-kit.js); the camera must have the NOINK layer enabled.
+    this.plane.layers.set(NOINK);
     if (shadow === 'cast') {
       this.plane.castShadow = true;
       this.depthMaterial = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, alphaTest: 0.5 });
@@ -90,6 +93,7 @@ export class SpriteActor {
       // Slightly larger dark copy behind the sprite: a cheap outline that keeps 2D characters readable on busy 3D backgrounds.
       this.outline = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: outlineColor, alphaTest: 0.5, side: THREE.DoubleSide }));
       this.outline.scale.set(1.06, 1.03, 1); this.outline.position.z = -0.01;
+      this.outline.layers.set(NOINK);
       this.pivot.add(this.outline);
     }
   }
@@ -97,6 +101,7 @@ export class SpriteActor {
   // opts: { clip, localT, facing (world yaw), turnAt (time of the last facing flip, for a paper-turn effect), hop }
   update(t, camera, { clip = 'idle', localT = t, facing = this.facing, turnAt = null, hop = 0 } = {}) {
     this.facing = facing;
+    camera.layers.enable(NOINK); // sprites live on the NOINK layer only
     const c = this.clips[clip] || Object.values(this.clips)[0];
     const tex = this.textures.get(c.sheet);
     const pos = this.root.getWorldPosition(new THREE.Vector3());

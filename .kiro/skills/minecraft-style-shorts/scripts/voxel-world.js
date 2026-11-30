@@ -294,37 +294,127 @@ export const STRUCTURES = {
   },
 };
 
-// Animated build: blocks pop in bottom-up over time (satisfying timelapse). One InstancedMesh per block type.
-export function animatedBuild(scene, blocks, { start = 0, rate = 40, order = 'layers', drop = 1.5 } = {}) {
-  const sorted = [...blocks];
-  if (order === 'layers') sorted.sort((a, b) => a[1] - b[1] || a[0] - b[0] || a[2] - b[2]);
+// Animated build ("satisfying" self-building). One InstancedMesh per block type.
+// Motion adapted (MIT) from artemnovitckii/claude-animation-skills (minecraft): each block falls 0.2 s from 2.4 blocks
+// on an accelerating path while growing 0.5 -> 1 and un-spinning, then a 0.16 s hop of 0.2 blocks and a decaying
+// squash 0.22*e^(-15v)*cos(36v) with 0.45x sideways bulge. Layers sweep around the build in a ring, each layer
+// overlapping the previous by 0.04 s, with +-5 ms jitter.
+// options: { start, rate (blocks/s), order: 'ring' | 'layers', slam: true (last block slams from 5.5 with a dust puff),
+//            glow: 'glass' (that block type lights up in Minecraft-like steps 95 ms after the slam) }
+export function animatedBuild(scene, blocks, { start = 0, rate = 40, order = 'ring', slam = false, glow = null, seed = 'build' } = {}) {
+  const r = rng(seed);
+  const list = blocks.map((b) => ({ p: b }));
+  const cx = list.reduce((n, b) => n + b.p[0], 0) / Math.max(1, list.length) + 0.5;
+  const cz = list.reduce((n, b) => n + b.p[2], 0) / Math.max(1, list.length) + 0.5;
+  let sorted;
+  if (order === 'ring') {
+    const layers = {};
+    for (const b of list) (layers[b.p[1]] ||= []).push(b);
+    const ys = Object.keys(layers).map(Number).sort((x, y) => x - y);
+    sorted = [];
+    let tCursor = start;
+    ys.forEach((y, li) => {
+      const L = layers[y];
+      const a0 = li * 0.6;
+      if (li === 0 && L.length > 12) L.sort((m, n) => Math.hypot(m.p[0] + 0.5 - cx, m.p[2] + 0.5 - cz) - Math.hypot(n.p[0] + 0.5 - cx, n.p[2] + 0.5 - cz));
+      else L.sort((m, n) => ((Math.atan2(m.p[2] + 0.5 - cz, m.p[0] + 0.5 - cx) - a0 + 20 * Math.PI) % (2 * Math.PI)) - ((Math.atan2(n.p[2] + 0.5 - cz, n.p[0] + 0.5 - cx) - a0 + 20 * Math.PI) % (2 * Math.PI)));
+      L.forEach((b, i) => { b.at = tCursor + i / rate + r.range(-0.005, 0.005); sorted.push(b); });
+      tCursor += Math.max(0, L.length / rate - 0.04);
+    });
+  } else {
+    sorted = [...list].sort((m, n) => m.p[1] - n.p[1] || m.p[0] - n.p[0] || m.p[2] - n.p[2]);
+    sorted.forEach((b, i) => { b.at = start + i / rate + r.range(-0.005, 0.005); });
+  }
+  const slamItem = slam && sorted.length ? sorted[sorted.length - 1] : null;
+  if (slamItem) slamItem.at += 0.25; // a beat of anticipation before the final block
+  sorted.forEach((b) => { b.spin = r.range(-0.45, 0.45); b.h0 = b === slamItem ? 5.5 : 2.4; b.sq = b === slamItem ? 0.4 : 0.22; });
+  const D = 0.2;
+  const slamTime = slamItem ? slamItem.at + D : null;
+
   const groups = {};
-  sorted.forEach((bl, i) => { const id = idOf(bl[3]); (groups[id] ||= []).push({ p: bl, at: start + i / rate }); });
+  for (const b of sorted) (groups[idOf(b.p[3])] ||= []).push(b);
   const { texture } = getAtlas();
   const dummy = new THREE.Object3D();
   const meshes = Object.entries(groups).map(([id, items]) => {
-    const b = BY_ID[id];
-    const mat = new THREE.MeshLambertMaterial({ map: texture, alphaTest: 0.5, transparent: !!b.transparent, opacity: b.transparent ? 0.72 : 1 });
-    const mesh = new THREE.InstancedMesh(blockGeometry(Number(id)), mat, items.length);
+    const bl = BY_ID[id];
+    const mat = new THREE.MeshLambertMaterial({ map: texture, alphaTest: 0.5, transparent: !!bl.transparent, opacity: bl.transparent ? 0.72 : 1 });
+    if (glow && bl.name === glow) { mat.emissive = new THREE.Color('#FFB347'); mat.emissiveIntensity = 0; }
+    const geo = blockGeometry(Number(id)).clone();
+    geo.translate(-0.5, 0, -0.5); // pivot at the bottom center so squash keeps the block on the ground
+    const mesh = new THREE.InstancedMesh(geo, mat, items.length);
+    mesh.frustumCulled = false; // instances move after the first frame; a stale bounding sphere would cull them
     mesh.castShadow = true; mesh.receiveShadow = true;
     scene.add(mesh);
-    return { mesh, items };
+    return { mesh, items, mat, glows: !!(glow && bl.name === glow) };
   });
+  const dust = slamItem ? dustPuff(scene, { at: [slamItem.p[0] + 0.5, slamItem.p[1], slamItem.p[2] + 0.5], t0: slamTime, seed: seed + ':dust' }) : null;
+
   return {
-    endTime: start + sorted.length / rate,
+    endTime: (slamTime ?? (sorted.at(-1)?.at ?? start) + D) + 0.3,
+    slamTime,
     update(t) {
-      for (const { mesh, items } of meshes) {
+      for (const { mesh, items, mat, glows } of meshes) {
         items.forEach((it, i) => {
-          const k = clamp((t - it.at) / 0.25);
-          const s = k <= 0 ? 0.0001 : ease.outBack(k);
-          // Scale around the block center, dropping in from slightly above.
-          dummy.position.set(it.p[0] + 0.5 * (1 - s), it.p[1] + 0.5 * (1 - s) + (1 - ease.outCubic(k)) * drop, it.p[2] + 0.5 * (1 - s));
-          dummy.scale.setScalar(s);
+          const dt = t - it.at;
+          let y = 0, sxz = 1, sy = 1, rot = 0, scale = 1;
+          if (dt < 0) { scale = 0.0001; y = -100; }
+          else if (dt < D) {
+            const u = dt / D;
+            y = it.h0 * (1 - u * u);
+            scale = 0.5 + 0.5 * u;
+            rot = it.spin * (1 - u);
+          } else {
+            const v = dt - D;
+            if (v < 0.16) y = 0.2 * Math.sin((v / 0.16) * Math.PI) * (it.h0 > 3 ? 0.5 : 1);
+            const sq = it.sq * Math.exp(-15 * v) * Math.cos(36 * v);
+            sy = 1 - sq; sxz = 1 + 0.45 * sq;
+          }
+          dummy.position.set(it.p[0] + 0.5, it.p[1] + y, it.p[2] + 0.5);
+          dummy.rotation.set(0, rot, rot * 0.5);
+          dummy.scale.set(sxz * scale, sy * scale, sxz * scale);
           dummy.updateMatrix();
           mesh.setMatrixAt(i, dummy.matrix);
         });
         mesh.instanceMatrix.needsUpdate = true;
+        if (glows && slamTime !== null) {
+          const g = t - (slamTime + 0.095);
+          mat.emissiveIntensity = g < 0 ? 0 : g < 0.04 ? 0.35 : g < 0.08 ? 0.7 : 1.0 + Math.sin(t * 23) * 0.04;
+        }
       }
+      dust?.update(t);
+    },
+  };
+}
+
+// Cube dust puff (block landings, slams, footsteps). 36 grey cubes, 0.5-0.85 s life, radial spread slowing
+// exponentially (k = 5), small upward kick, gravity 2.6, shrinking with (age/life)^1.8.
+export function dustPuff(scene, { at = [0, 0, 0], t0 = 0, count = 36, spread = 3.2, seed = 'dust' } = {}) {
+  const r = rng(seed);
+  const greys = ['#BDBDBD', '#9E9E9E', '#E0E0E0', '#8D8D8D'];
+  const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.22, 0.22, 0.22), new THREE.MeshLambertMaterial({ color: '#ffffff' }), count);
+  mesh.frustumCulled = false;
+  const parts = Array.from({ length: count }, (_, i) => {
+    const a = r.range(0, Math.PI * 2);
+    mesh.setColorAt(i, new THREE.Color(greys[i % greys.length]));
+    return { dx: Math.cos(a), dz: Math.sin(a), sp: r.range(0.6, 1) * spread, up: r.range(0.6, 1.6), life: r.range(0.5, 0.85), s: r.range(0.6, 1.3) };
+  });
+  mesh.instanceColor.needsUpdate = true;
+  scene.add(mesh);
+  const dummy = new THREE.Object3D();
+  return {
+    update(t) {
+      const age = t - t0;
+      parts.forEach((p, i) => {
+        if (age < 0 || age > p.life) { dummy.position.set(0, -100, 0); dummy.scale.setScalar(0.0001); }
+        else {
+          const out = (p.sp / 5) * (1 - Math.exp(-5 * age));
+          dummy.position.set(at[0] + p.dx * out, at[1] + 0.15 + p.up * age - 1.3 * age * age, at[2] + p.dz * out);
+          dummy.scale.setScalar(p.s * (1 - Math.pow(age / p.life, 1.8)));
+        }
+        dummy.updateMatrix();
+        mesh.setMatrixAt(i, dummy.matrix);
+      });
+      mesh.instanceMatrix.needsUpdate = true;
     },
   };
 }
@@ -335,6 +425,7 @@ export function debrisBurst(scene, { at = [0, 0, 0], block = 'dirt', count = 40,
   const geo = blockGeometry(block).clone();
   geo.translate(-0.5, -0.5, -0.5); geo.scale(0.35, 0.35, 0.35);
   const mesh = new THREE.InstancedMesh(geo, new THREE.MeshLambertMaterial({ map: getAtlas().texture }), count);
+  mesh.frustumCulled = false;
   mesh.castShadow = true;
   const parts = Array.from({ length: count }, () => ({ v: [r.range(-1, 1) * power, r.range(0.5, 1.5) * power, r.range(-1, 1) * power], spin: r.range(3, 10) }));
   const dummy = new THREE.Object3D();
@@ -391,10 +482,11 @@ function clouds(scene, seed) {
 
 // ---------- Episode contract ----------
 // options: { preset: 'plains'|'island'|'flat'|'void', size, seed, amp, waterLevel, trees, sky,
-//   structures: [{ type, ...params, animate: true, startBeat, startOffset, start, rate }],
+//   structures: [{ type, ...params, animate: true, startBeat, startOffset, start, rate, order, slam, glow }],
 //   blocks: [{ at: [x,y,z], block: 'gold' }], debris: [{ at, block, count, beat, offset, power }] }
 export async function buildWorld(scene, options = {}, ctx = { beats: [], beatTime: (x) => x.t ?? 0 }) {
   const updaters = [];
+  const events = [];
   setupSky(scene, options.sky || 'day');
   if (options.clouds !== false) updaters.push(clouds(scene, options.seed ?? 1));
   const world = new VoxelWorld();
@@ -406,8 +498,10 @@ export async function buildWorld(scene, options = {}, ctx = { beats: [], beatTim
     const blocks = make(s);
     if (s.animate) {
       const start = s.startBeat !== undefined ? ctx.beatTime({ beat: s.startBeat, offset: s.startOffset ?? 0 }) : (s.start ?? 0);
-      const anim = animatedBuild(scene, blocks, { start, rate: s.rate ?? 40 });
+      const anim = animatedBuild(scene, blocks, { start, rate: s.rate ?? 40, order: s.order ?? 'ring', slam: !!s.slam, glow: s.glow ?? null, seed: `${s.type}:${start}` });
       updaters.push(anim.update);
+      events.push({ type: 'build', structure: s.type, start, end: anim.endTime, slam: anim.slamTime });
+      console.log(`[world] ${s.type} build ${start.toFixed(2)}s -> ${anim.endTime.toFixed(2)}s${anim.slamTime ? `, slam at ${anim.slamTime.toFixed(2)}s (add a camera kick + SFX there)` : ''}`);
     } else for (const [x, y, z, blk] of blocks) world.set(x, y, z, blk);
   }
   for (const d of options.debris || []) {
@@ -418,6 +512,7 @@ export async function buildWorld(scene, options = {}, ctx = { beats: [], beatTim
   scene.add(opaque, water);
   return {
     world,
+    events,
     groundY: (x, z) => { const y = world.topY(Math.floor(x), Math.floor(z)); return Number.isFinite(y) ? y + 1 : 0; },
     update(t, camera) { for (const u of updaters) u(t, camera); },
   };
