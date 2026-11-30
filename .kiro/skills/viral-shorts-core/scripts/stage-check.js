@@ -61,6 +61,7 @@ export function createStageCheck({ scene, camera, cast, beats, world, activeLead
       const clip = c.lastClip;
 
       // c.lastClip and c.groundOverride are set by the episode page; actors placed on props set "y" explicitly.
+      // The template snaps actors to the ground, so FLOAT/SUNK mainly catch custom pages and bad explicit offsets.
       if (!AIR_CLIPS.has(clip) && !c.groundOverride) {
         const g = world?.groundY ? world.groundY(feet.x, feet.z) : 0;
         if (feet.y - g > 0.15) push('FLOAT', name, `${(feet.y - g).toFixed(2)} above ground`);
@@ -77,7 +78,8 @@ export function createStageCheck({ scene, camera, cast, beats, world, activeLead
       if (name !== lead) continue;
       const h = ndc(head), f = ndc(feet);
       if (!inFrame(h) && !inFrame(f)) push('OFF_FRAME', name);
-      else if (inFrame(f) !== inFrame(h) || Math.abs(h.x) > 0.97 || h.y > 0.97) push('HEAD_CUT', name);
+      // Feet out of frame is normal for close shots; only the head matters.
+      else if (!inFrame(h) || Math.abs(h.x) > 0.97 || h.y > 0.97) push('HEAD_CUT', name);
       const frac = Math.abs(h.y - f.y) / 2;
       if (frac < 0.06 && inFrame(h)) push('SMALL', name, `${(frac * 100).toFixed(1)}% of frame height`);
       const sx = (h.x + 1) / 2, sy = (1 - h.y) / 2;

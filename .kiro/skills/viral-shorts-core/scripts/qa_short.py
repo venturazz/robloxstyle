@@ -72,7 +72,7 @@ def main() -> None:
     fail, warn = results["fail"], results["warn"]
 
     # One pass for picture and sound detectors.
-    af = ["-af", "silencedetect=n=-45dB:d=0.3,ebur128=peak=true"] if info["has_audio"] else ["-an"]
+    af = ["-af", "silencedetect=n=-45dB:d=0.12,ebur128=peak=true"] if info["has_audio"] else ["-an"]
     log = run(["ffmpeg", "-hide_banner", "-nostats", "-i", a.video,
                "-vf", "blackdetect=d=0.04:pix_th=0.10,freezedetect=n=-50dB:d=0.5", *af, "-f", "null", "-"])
 
@@ -133,7 +133,7 @@ def main() -> None:
                                          "signalstats,metadata=print:key=lavfi.signalstats.YAVG", "-frames:v", "1", "-f", "null", "-"]))
     if y:
         results["first_frame_luma"] = float(y[0])
-        if float(y[0]) < 10:
+        if float(y[0]) < 26:  # limited-range luma: black is 16
             fail.append("frame 1 is near-black: open on a finished, readable picture")
 
     if (info["width"], info["height"]) != (1080, 1920):

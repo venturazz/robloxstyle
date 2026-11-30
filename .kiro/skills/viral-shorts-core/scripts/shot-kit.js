@@ -210,7 +210,8 @@ export function applyShot(camera, shot, localT, progress, actors = {}) {
 // ---------- Renderer setup for 9:16 ----------
 export function createVerticalRenderer({ width = 1080, height = 1920, container = document.body } = {}) {
   const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
-  renderer.setPixelRatio(1);
+  // devicePixelRatio is 1 normally and 2 with render.mjs --scale 2 (supersampling the 3D image too).
+  renderer.setPixelRatio(window.devicePixelRatio || 1);
   renderer.setSize(width, height, false);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;

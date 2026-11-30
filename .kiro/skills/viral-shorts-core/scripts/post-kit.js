@@ -11,7 +11,10 @@
 //   post.selfTest();
 //
 // Put 2D sprites/cutouts on layer NOINK (sprite.root.traverse(o => o.layers.set(NOINK))) so their quads never
-// get rectangle outlines; createPost enables that layer on the camera.
+// get rectangle outlines; createPost enables that layer on the camera. The ink pass also renders an alpha-aware
+// mask of NOINK objects so scenery lines behind a sprite are not drawn across it.
+// Known limits: the normal pass ignores alphaTest on scenery (leaves and glass are outlined as solid blocks, which
+// suits voxel worlds), and BokehPass's depth ignores sprite alpha (keep sprites in focus, or use ws shots).
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
@@ -27,7 +30,7 @@ export const DOF_PX = { hook: 16, cu: 14, mcu: 12, ms: 10, ws: 0 };
 
 const inkShader = {
   uniforms: {
-    tDiffuse: { value: null }, tNormal: { value: null }, tDepth: { value: null },
+    tDiffuse: { value: null }, tNormal: { value: null }, tDepth: { value: null }, tMask: { value: null },
     resolution: { value: new THREE.Vector2() }, cameraNear: { value: 0.1 }, cameraFar: { value: 2000 },
     inkColor: { value: new THREE.Color('#030303') }, widthNear: { value: 5.1 }, widthFar: { value: 3.3 },
     nearDist: { value: 6 }, farDist: { value: 90 }, fadeStart: { value: 150 }, fadeEnd: { value: 450 },
@@ -36,7 +39,7 @@ const inkShader = {
   vertexShader: /* glsl */`varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
   fragmentShader: /* glsl */`
     #include <packing>
-    uniform sampler2D tDiffuse, tNormal, tDepth;
+    uniform sampler2D tDiffuse, tNormal, tDepth, tMask;
     uniform vec2 resolution; uniform float cameraNear, cameraFar;
     uniform vec3 inkColor; uniform float widthNear, widthFar, nearDist, farDist, fadeStart, fadeEnd;
     uniform float depthThreshold, creaseCos, scale;
@@ -61,6 +64,7 @@ const inkShader = {
                     min(dot(n, nrm(vUv + vec2(0.0, px.y))), dot(n, nrm(vUv - vec2(0.0, px.y)))));
       float edgeCrease = 1.0 - smoothstep(creaseCos - 0.08, creaseCos, c);
       float edge = max(edgeDepth, edgeCrease * 0.85) * (1.0 - smoothstep(fadeStart, fadeEnd, d));
+      edge *= 1.0 - texture2D(tMask, vUv).r;   // no world ink across sprites in front
       gl_FragColor = vec4(mix(base.rgb, inkColor, edge), base.a);
     }`,
 };
@@ -73,6 +77,9 @@ class InkPass extends Pass {
     this.target.depthTexture = new THREE.DepthTexture(width, height);
     this.target.depthTexture.type = THREE.UnsignedIntType;
     this.normalMaterial = new THREE.MeshNormalMaterial();
+    this.maskTarget = new THREE.WebGLRenderTarget(width, height);
+    this.depthOnly = new THREE.MeshBasicMaterial({ colorWrite: false });
+    this.maskMaterials = new WeakMap();
     this.material = new THREE.ShaderMaterial({ ...inkShader, uniforms: THREE.UniformsUtils.clone(inkShader.uniforms) });
     const u = this.material.uniforms;
     u.resolution.value.set(width, height);
@@ -80,7 +87,36 @@ class InkPass extends Pass {
     if (options.color) u.inkColor.value.set(options.color);
     this.quad = new FullScreenQuad(this.material);
   }
-  setSize(w, h) { this.target.setSize(w, h); this.material.uniforms.resolution.value.set(w, h); this.material.uniforms.scale.value = h / 1920; }
+  setSize(w, h) { this.target.setSize(w, h); this.maskTarget.setSize(w, h); this.material.uniforms.resolution.value.set(w, h); this.material.uniforms.scale.value = h / 1920; }
+  // White, alpha-tested copies of NOINK materials (sprite frames live in texture offset/repeat, so sharing map works).
+  maskFor(mat) {
+    let m = this.maskMaterials.get(mat);
+    if (!m) { m = new THREE.MeshBasicMaterial({ color: '#ffffff', alphaTest: 0.5, side: THREE.DoubleSide }); this.maskMaterials.set(mat, m); }
+    if (m.map !== mat.map) { m.map = mat.map || null; m.needsUpdate = true; }
+    return m;
+  }
+  renderMask(renderer) {
+    const cam = this.camera, scene = this.scene;
+    const prevMask = cam.layers.mask, prevBg = scene.background, prevAuto = renderer.autoClear, prevClear = renderer.getClearColor(new THREE.Color()), prevAlpha = renderer.getClearAlpha();
+    scene.background = null;
+    renderer.setRenderTarget(this.maskTarget);
+    renderer.setClearColor(0x000000, 1);
+    renderer.clear();
+    renderer.autoClear = false;
+    cam.layers.set(0);                      // scenery depth only, so sprites behind walls are not masked
+    scene.overrideMaterial = this.depthOnly;
+    renderer.render(scene, cam);
+    scene.overrideMaterial = null;
+    cam.layers.set(NOINK);
+    const swapped = [];
+    scene.traverse((o) => { if (o.isMesh && o.layers.isEnabled(NOINK) && !Array.isArray(o.material)) { swapped.push([o, o.material]); o.material = this.maskFor(o.material); } });
+    renderer.render(scene, cam);
+    for (const [o, m] of swapped) o.material = m;
+    cam.layers.mask = prevMask;
+    renderer.autoClear = prevAuto;
+    renderer.setClearColor(prevClear, prevAlpha);
+    scene.background = prevBg;
+  }
   render(renderer, writeBuffer, readBuffer) {
     const prevOverride = this.scene.overrideMaterial, prevBg = this.scene.background;
     const hadNoInk = this.camera.layers.isEnabled(NOINK);
@@ -92,7 +128,9 @@ class InkPass extends Pass {
     renderer.render(this.scene, this.camera);
     this.scene.overrideMaterial = prevOverride; this.scene.background = prevBg;
     if (hadNoInk) this.camera.layers.enable(NOINK);
+    this.renderMask(renderer);
     const u = this.material.uniforms;
+    u.tMask.value = this.maskTarget.texture;
     u.tDiffuse.value = readBuffer.texture; u.tNormal.value = this.target.texture; u.tDepth.value = this.target.depthTexture;
     u.cameraNear.value = this.camera.near; u.cameraFar.value = this.camera.far;
     renderer.setRenderTarget(this.renderToScreen ? null : writeBuffer);
@@ -102,13 +140,14 @@ class InkPass extends Pass {
 
 export function createPost(renderer, scene, camera, { ink = true, dof = true, bloom = true, inkColor, width = 1080, height = 1920 } = {}) {
   camera.layers.enable(NOINK);
-  const rt = new THREE.WebGLRenderTarget(width, height, { type: THREE.HalfFloatType, samples: 4 });
+  const pr = renderer.getPixelRatio();       // 2 when render.mjs --scale 2 supersamples
+  const rt = new THREE.WebGLRenderTarget(width * pr, height * pr, { type: THREE.HalfFloatType, samples: 4 });
   const composer = new EffectComposer(renderer, rt);
-  composer.setPixelRatio(1);
+  composer.setPixelRatio(pr);
   composer.setSize(width, height);
   composer.addPass(new RenderPass(scene, camera));
   const passes = {};
-  if (ink) composer.addPass((passes.ink = new InkPass(scene, camera, width, height, { color: inkColor })));
+  if (ink) composer.addPass((passes.ink = new InkPass(scene, camera, width * pr, height * pr, { color: inkColor })));
   if (dof) composer.addPass((passes.dof = new BokehPass(scene, camera, { focus: 10, aperture: 0.004, maxblur: 0 })));
   if (bloom) composer.addPass((passes.bloom = new UnrealBloomPass(new THREE.Vector2(width, height), 0.5, 0.6, 1.0)));
   composer.addPass(new OutputPass());
@@ -122,14 +161,15 @@ export function createPost(renderer, scene, camera, { ink = true, dof = true, bl
       passes.dof.enabled = px > 0;
       const u = passes.dof.uniforms;
       u.focus.value = camera.position.distanceTo(point);
-      u.maxblur.value = px / width;
+      u.maxblur.value = px / 1080;
       u.aperture.value = 0.0025 * (px / 12);
     },
     render() { composer.render(); },
     // Renders the current frame with and without post and logs whether the effects change the picture.
     selfTest() {
       const gl = renderer.getContext();
-      const read = () => { const b = new Uint8Array(width * height * 4); gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, b); return b; };
+      const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+      const read = () => { const b = new Uint8Array(bw * bh * 4); gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, b); return b; };
       renderer.setRenderTarget(null);
       renderer.render(scene, camera);
       const plain = read();

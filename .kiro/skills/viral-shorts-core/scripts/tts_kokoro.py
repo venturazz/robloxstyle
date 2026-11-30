@@ -38,7 +38,7 @@ SR = 24000
 
 def respell(text: str, table: dict) -> str:
     for word, spoken in (table or {}).items():
-        text = re.sub(rf"(?<![\w-]){re.escape(word)}(?![\w-])", spoken, text)
+        text = re.sub(rf"(?<![\w-]){re.escape(word)}(?![\w-])", spoken, text, flags=re.IGNORECASE)
     return text
 
 

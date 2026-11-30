@@ -19,7 +19,7 @@ import puppeteer from 'puppeteer';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, renameSync, rmSync, writeFileSync, existsSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
 const { values: args } = parseArgs({
@@ -64,7 +64,8 @@ for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, async () => { console.e
 async function launch(mode) {
   const flags = [...BASE_FLAGS, ...(mode === 'gpu' ? GPU_FLAGS : SOFT_FLAGS)];
   if (needNoSandbox) flags.push('--no-sandbox', '--disable-setuid-sandbox');
-  const b = await puppeteer.launch({ headless: true, args: flags });
+  // Our own SIGINT/SIGTERM handlers clean up partial files, so Puppeteer must not exit first.
+  const b = await puppeteer.launch({ headless: true, args: flags, handleSIGINT: false, handleSIGTERM: false });
   browsers.add(b);
   return b;
 }
@@ -115,7 +116,11 @@ async function openEpisode(browser) {
   return { page, meta };
 }
 
-const withTimeout = (p, ms, what) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(`${what} timed out after ${ms} ms`)), ms))]);
+const withTimeout = (p, ms, what) => {
+  let timer;
+  const guard = new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(`${what} timed out after ${ms} ms`)), ms); });
+  return Promise.race([p, guard]).finally(() => clearTimeout(timer));
+};
 
 async function grab(page, t, { png = args.png } = {}) {
   await withTimeout(page.evaluate(async (time) => {
@@ -199,7 +204,8 @@ async function fullRender(meta) {
     await Promise.all(parts.map((p, i) => renderBlock({ ...p, fps, label: `w${i}`, progress })));
     const list = `${partial}.txt`;
     partialFiles.push(list);
-    writeFileSync(list, parts.map((p) => `file '${p.out.replace(/'/g, "'\\''")}'`).join('\n'));
+    // Absolute paths: the concat demuxer resolves relative entries against the list file's folder.
+    writeFileSync(list, parts.map((p) => `file '${resolve(p.out).replace(/'/g, "'\\''")}'`).join('\n'));
     await ffmpegRun(['-f', 'concat', '-safe', '0', '-i', list, '-c', 'copy', '-movflags', '+faststart', partial]);
     for (const p of parts) rmSync(p.out, { force: true });
     rmSync(list, { force: true });

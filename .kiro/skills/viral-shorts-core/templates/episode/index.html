@@ -85,6 +85,14 @@ function resolveActor(name, t) {
     if (b.t > t) break;
     const a = b.acts?.[name];
     if (!a) continue;
+    // A walk that has not finished keeps going through later beats that give no new path or position;
+    // the later beat's clip becomes the clip the actor settles into when it arrives.
+    if (path && !a.path && !a.at && pathStart + polyLen(path) / speed > b.t) {
+      if (a.clip !== undefined) st.endClip = a.clip;
+      if (a.expr !== undefined && a.expr !== st.expr) { prevExpr = st.expr; st.expr = a.expr; exprSince = b.t; }
+      for (const k of ['face', 'hidden']) if (a[k] !== undefined) st[k] = a[k];
+      continue;
+    }
     if (path) { st.pos = path[path.length - 1]; path = null; }
     // The first mention sets the starting pose and face directly (no transition on frame 1).
     const when = seen ? b.t : -10;
@@ -128,9 +136,10 @@ function renderFrame(t) {
     let from = r.prevClip, to = st.clip, tHit = r.clipSince + 7 * F, localFrom = t - r.prevClipSince, localTo = t - r.clipSince;
     let envelope = {};
     if (path) {
-      const { done } = c.moveAlong(path, t, { speed: r.speed, start: r.pathStart });
+      c.moveAlong(path, t, { speed: r.speed, start: r.pathStart });
       const tDone = r.pathStart + polyLen(path) / r.speed;
-      if (done && (to === 'walk' || to === 'run')) { from = to; to = st.endClip; tHit = tDone; localFrom = t - r.pathStart; localTo = t - tDone; envelope = { antic: 1, back: 0, over: 0.06 }; }
+      // Start blending into the end clip 4 frames before arrival so the stop lands on the last step.
+      if ((to === 'walk' || to === 'run') && t >= tDone - 4 * F) { from = to; to = st.endClip; tHit = tDone; localFrom = t - r.pathStart; localTo = t - tDone; envelope = { antic: 1, back: 0, over: 0.06 }; }
     } else {
       c.root.position.set(st.pos[0], 0, st.pos[1]);
     }
@@ -139,7 +148,8 @@ function renderFrame(t) {
     // Expression swaps one frame before the hit; blinks are layered on top.
     c.updateFace(t, t >= r.exprSince + 6 * F ? st.expr : r.prevExpr);
     const extra = beat.speaker === name ? talkNod(t, wordsIn(beat.t, beatEnd(bi))) : undefined;
-    c.act({ from, to, t, tHit, localFrom, localTo, envelope, extra });
+    // Scale the step rate with travel speed so feet don't slide (clips are tuned for about 4 units/s).
+    c.act({ from, to, t, tHit, localFrom, localTo, envelope, extra, speed: path ? Math.max(0.6, r.speed / 4) : 1 });
     c.lastClip = to;
   }
 

@@ -342,6 +342,7 @@ export function animatedBuild(scene, blocks, { start = 0, rate = 40, order = 'ri
     const geo = blockGeometry(Number(id)).clone();
     geo.translate(-0.5, 0, -0.5); // pivot at the bottom center so squash keeps the block on the ground
     const mesh = new THREE.InstancedMesh(geo, mat, items.length);
+    mesh.frustumCulled = false; // instances move after the first frame; a stale bounding sphere would cull them
     mesh.castShadow = true; mesh.receiveShadow = true;
     scene.add(mesh);
     return { mesh, items, mat, glows: !!(glow && bl.name === glow) };
@@ -391,6 +392,7 @@ export function dustPuff(scene, { at = [0, 0, 0], t0 = 0, count = 36, spread = 3
   const r = rng(seed);
   const greys = ['#BDBDBD', '#9E9E9E', '#E0E0E0', '#8D8D8D'];
   const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.22, 0.22, 0.22), new THREE.MeshLambertMaterial({ color: '#ffffff' }), count);
+  mesh.frustumCulled = false;
   const parts = Array.from({ length: count }, (_, i) => {
     const a = r.range(0, Math.PI * 2);
     mesh.setColorAt(i, new THREE.Color(greys[i % greys.length]));
@@ -423,6 +425,7 @@ export function debrisBurst(scene, { at = [0, 0, 0], block = 'dirt', count = 40,
   const geo = blockGeometry(block).clone();
   geo.translate(-0.5, -0.5, -0.5); geo.scale(0.35, 0.35, 0.35);
   const mesh = new THREE.InstancedMesh(geo, new THREE.MeshLambertMaterial({ map: getAtlas().texture }), count);
+  mesh.frustumCulled = false;
   mesh.castShadow = true;
   const parts = Array.from({ length: count }, () => ({ v: [r.range(-1, 1) * power, r.range(0.5, 1.5) * power, r.range(-1, 1) * power], spin: r.range(3, 10) }));
   const dummy = new THREE.Object3D();
