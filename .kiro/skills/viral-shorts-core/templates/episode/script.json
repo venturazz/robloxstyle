@@ -1,0 +1,64 @@
+{
+  "title": "Poor noob finds a golden door",
+  "format": "contrast + twist",
+  "style": "r6",
+  "seed": 42,
+  "fps": 30,
+  "duration": 24,
+  "voice": "am_adam",
+  "speed": 1.15,
+  "world": {
+    "preset": "baseplate",
+    "sky": "day",
+    "props": [
+      { "type": "spawn", "at": [0, 3] },
+      { "type": "house", "at": [8, -6], "color": "#E9C46A", "rotY": -0.4 },
+      { "type": "tree", "at": [-9, -4] },
+      { "type": "tree", "at": [7, -15] },
+      { "type": "door", "at": [-6, -26], "color": "#FFC107", "openBeat": 4, "openOffset": 1.2 },
+      { "type": "coins", "at": [-6, -23], "count": 160, "appearBeat": 5 }
+    ]
+  },
+  "cast": {
+    "noob": { "seed": "noob-01", "skin": "#F8E26C", "shirt": { "style": "tee", "color": "#3A86FF" }, "pants": { "style": "solid", "color": "#06D6A0" }, "hair": { "style": "none" }, "hat": "none", "back": "none" },
+    "rich": { "seed": "rich-01", "shirt": { "style": "suit", "color": "#111111", "accent": "#E63946" }, "pants": { "style": "solid", "color": "#111111" }, "hair": { "style": "short", "color": "#F9D976" }, "hat": "crown", "back": "cape" }
+  },
+  "titles": [
+    { "beat": 0, "dur": 2.2, "text": "ONLY 1 COIN LEFT...", "style": "hook", "y": 0.2 },
+    { "beat": 5, "offset": 0.3, "dur": 1.6, "text": "1,000,000", "style": "number", "y": 0.3 }
+  ],
+  "beats": [
+    { "t": 0.0, "say": "He had one coin left, and everyone laughed at him.",
+      "shot": { "type": "push", "from": [0, 4, 9], "to": [0, 3.6, 5.5], "look": [0, 3.4, 0] },
+      "acts": { "noob": { "at": [0, 0], "clip": "sad", "expr": "sad", "face": "camera" }, "rich": { "at": [3.5, -1], "clip": "idle", "expr": "smug", "face": [0, 0] } } },
+    { "t": 2.6, "say": "The rich kid said, you'll never afford anything here.",
+      "shot": { "type": "static", "pos": [4.5, 4.2, 6], "look": [3.2, 3.6, -1], "fov": 40 },
+      "acts": { "rich": { "clip": "point", "expr": "smug" } } },
+    { "t": 5.2, "say": "So he walked away, all the way to the edge of the map.",
+      "shot": { "type": "follow", "target": "noob", "offset": [3, 4, 8], "lookOffset": [0, 2.5, 0] },
+      "acts": { "noob": { "path": [[0, 0], [-6, -10], [-6, -22]], "speed": 4, "clip": "walk", "expr": "sad" } } },
+    { "t": 8.4, "say": "That's where he saw it. A golden door nobody had ever opened.",
+      "shot": { "type": "push", "from": [-3, 3.5, -14], "to": [-4.5, 3.2, -18.5], "look": [-6, 3, -26], "zoom": [50, 38] },
+      "acts": { "noob": { "clip": "idle", "expr": "shocked", "face": [-6, -26] } } },
+    { "t": 11.8, "say": "He used his last coin to open it.",
+      "shot": { "type": "static", "pos": [-3.5, 3, -19], "look": [-6, 2.8, -24], "shake": { "intensity": 0.05 } },
+      "acts": { "noob": { "clip": "think", "expr": "neutral" } } },
+    { "t": 14.0, "say": "Inside was one million coins.",
+      "shot": { "type": "orbit", "center": [-6, 2.5, -22], "radius": 6, "height": 2.5, "speed": 0.6, "shake": { "intensity": 0.12 } },
+      "acts": { "noob": { "clip": "celebrate", "expr": "happy" } } },
+    { "t": 17.0, "say": "Now guess who's begging to be his friend.",
+      "shot": { "type": "static", "pos": [-2, 4, -14], "look": [-5, 3, -21], "fov": 45 },
+      "acts": { "rich": { "at": [-3, -16], "clip": "scared", "expr": "shocked", "face": [-6, -22] }, "noob": { "clip": "idle", "expr": "cool", "face": [-3, -16] } } },
+    { "t": 20.0, "say": "Would you forgive him? Comment yes or no.",
+      "shot": { "type": "push", "from": [-4, 3.6, -18], "to": [-5, 3.4, -20], "look": [-6, 3.2, -22] },
+      "acts": { "noob": { "clip": "idle", "expr": "smug", "face": "camera" } } }
+  ],
+  "vo": "vo.wav",
+  "music": { "file": "../../assets/music/upbeat.mp3", "gain": 0.2 },
+  "sfx": [
+    { "beat": 0, "offset": 0.0, "file": "../../assets/sfx/whoosh.wav", "gain": 0.8 },
+    { "beat": 3, "offset": 0.1, "file": "../../assets/sfx/reveal.wav", "gain": 0.9 },
+    { "beat": 5, "offset": 0.0, "file": "../../assets/sfx/coins.wav", "gain": 0.9 },
+    { "beat": 6, "offset": 0.0, "file": "../../assets/sfx/record-scratch.wav", "gain": 0.8 }
+  ]
+}

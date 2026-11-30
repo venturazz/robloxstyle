@@ -1,0 +1,120 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>episode</title>
+<link href="https://fonts.googleapis.com/css2?family=Luckiest+Guy&display=swap" rel="stylesheet">
+<style>
+  html, body { margin: 0; background: #000; overflow: hidden; }
+  #stage { position: relative; width: 1080px; height: 1920px; overflow: hidden; transform-origin: 0 0; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="stage"></div>
+<script type="module">
+// Episode page: reads script.json (+ words.json if present) and renders it deterministically.
+// Swap the world import for your style kit:
+//   Roblox-style:    ../../kit/world-kit.js      (roblox-style-shorts)
+//   Minecraft-style: ../../kit/voxel-world.js    (minecraft-style-shorts, and set "style": "voxel")
+import * as THREE from 'three';
+import { createVerticalRenderer, applyShot, activeBeat, startPreview } from '../../kit/shot-kit.js';
+import { createCast } from '../../kit/blocky-character.js';
+import { mountCaptions, mountTitles } from '../../kit/captions.js';
+import { buildWorld } from '../../kit/world-kit.js';
+
+const W = 1080, H = 1920;
+const stage = document.getElementById('stage');
+const params = new URLSearchParams(location.search);
+if (!params.has('render')) {
+  const fit = () => { stage.style.transform = `scale(${Math.min(innerWidth / W, innerHeight / H)})`; };
+  fit(); addEventListener('resize', fit);
+}
+
+const loadJSON = async (url, fallback = null) => { try { const r = await fetch(url); return r.ok ? r.json() : fallback; } catch { return fallback; } };
+const script = await loadJSON('./script.json');
+const words = await loadJSON('./words.json', []);
+const beats = script.beats;
+const beatTime = (item) => (item.t ?? (beats[item.beat]?.t ?? 0) + (item.offset ?? 0));
+const duration = script.duration ?? beats[beats.length - 1].t + 3;
+const fps = script.fps ?? 30;
+
+const { renderer, camera } = createVerticalRenderer({ width: W, height: H, container: stage });
+const scene = new THREE.Scene();
+const world = await buildWorld(scene, script.world || {}, { beats, beatTime });
+const cast = createCast(script.cast || {}, script.style || 'r6');
+// Voxel characters are 8 units tall; scale to ~1.8 blocks so 1 block = 1 unit, like Minecraft.
+const charScale = script.charScale ?? (script.style === 'voxel' ? 0.225 : 1);
+for (const c of Object.values(cast)) { c.root.scale.setScalar(charScale); scene.add(c.root); }
+const ground = (x, z) => world.groundY?.(x, z) ?? 0;
+const actorRoots = Object.fromEntries(Object.entries(cast).map(([k, v]) => [k, v.root]));
+
+const captions = words.length ? mountCaptions(words, { container: stage, y: 0.62 }) : () => {};
+const titles = mountTitles((script.titles || []).map((x) => ({ ...x, t: beatTime(x) })), { container: stage });
+
+// Actor state carries over between beats: the latest beat that mentions an actor wins.
+// A "path" is walked from the start of its beat; later beats continue from the path's last point.
+function resolveActor(name, t) {
+  // y: undefined means "stand on the ground" (world.groundY, or 0 on flat worlds).
+  const st = { clip: 'idle', expr: 'neutral', pos: [0, 0], y: undefined, face: null, hidden: false, endClip: 'idle' };
+  let path = null, pathStart = 0, speed = 4, since = 0;
+  for (const b of beats) {
+    if (b.t > t) break;
+    const a = b.acts?.[name];
+    if (!a) continue;
+    if (path) { st.pos = path[path.length - 1]; path = null; }
+    for (const k of ['clip', 'expr', 'y', 'face', 'hidden', 'endClip']) if (a[k] !== undefined) st[k] = a[k];
+    if (a.at) st.pos = a.at;
+    if (a.path) { path = a.path; pathStart = b.t; speed = a.speed ?? 4; }
+    since = b.t;
+  }
+  return { st, path, pathStart, speed, local: t - since };
+}
+
+function renderFrame(t) {
+  const { beat, local, progress } = activeBeat(beats, t, duration);
+  let shot = beat.shot;
+  for (let i = beats.indexOf(beat); !shot && i >= 0; i--) shot = beats[i].shot;
+
+  for (const [name, c] of Object.entries(cast)) {
+    const { st, path, pathStart, speed, local: lt } = resolveActor(name, t);
+    c.root.visible = !st.hidden;
+    let clip = st.clip;
+    if (path) {
+      const { done } = c.moveAlong(path, t, { speed, start: pathStart });
+      if (done && (clip === 'walk' || clip === 'run')) clip = st.endClip;
+    } else {
+      c.root.position.set(st.pos[0], 0, st.pos[1]);
+    }
+    c.root.position.y = st.y ?? ground(c.root.position.x, c.root.position.z);
+    if (!path && st.face === 'camera') c.faceTowards(camera.position.x, camera.position.z);
+    else if (!path && Array.isArray(st.face)) c.faceTowards(st.face[0], st.face[1]);
+    if (c.expression !== st.expr) c.setExpression(st.expr);
+    c.pose(clip, lt);
+  }
+
+  applyShot(camera, shot || { type: 'static' }, local, progress, actorRoots);
+  // Faces that look at the camera need the camera placed first, so resolve them again cheaply.
+  for (const [name, c] of Object.entries(cast)) {
+    const { st, path } = resolveActor(name, t);
+    if (!path && st.face === 'camera') c.faceTowards(camera.position.x, camera.position.z);
+  }
+  world.update?.(t, camera);
+  captions(t);
+  titles(t);
+  renderer.render(scene, camera);
+}
+
+window.__meta = { duration, fps };
+window.__renderFrame = renderFrame;
+renderFrame(0);
+window.__ready = true;
+startPreview(renderFrame, duration);
+</script>
+</body>
+</html>
